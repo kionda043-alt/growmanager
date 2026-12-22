@@ -3159,7 +3159,7 @@ function EquiposCard({ roomId, user }) {
     catch (e) { setErr(e.message); }
     finally { setBusy(null); setTick(t => t + 1); }
   };
-  const hhmmIso = (s) => { try { return new Date(s).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }); } catch { return ""; } };
+  const hhmmIso = (s) => { try { return new Date(s).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }); } catch { return ""; } };
 
   return <Card style={{ padding: "16px 16px 12px" }}>
     <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
