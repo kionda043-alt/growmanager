@@ -1650,6 +1650,7 @@ function SalaPage({roomId,setPage,user,genetics,rc,targets,onTargetsChanged}){
         <ClimateMetrics climate={last} tR={tg.temp} hR={tg.hum} vR={tg.vpd}/>
         {showCharts&&<ChartsBlock climate={climate} clRange={clRange} setClRange={setClRange} tg={tg} onManual={()=>setShowClimate(true)}/>}
       </Card>
+      <EquiposCard roomId={roomId} user={user}/>
 
       {poolLeft>0&&<Card style={{padding:0,overflow:"hidden",border:`1.5px solid ${C.amber}66`}}>
         <div role="button" tabIndex={0} aria-expanded={poolOpen} onClick={()=>setPoolOpen(o=>!o)} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();setPoolOpen(o=>!o);}}} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 16px",cursor:"pointer",minHeight:62}}>
@@ -3109,6 +3110,102 @@ const madreEstado=m=>{
 // ══════════════════════════════════════════════════════════════════════════════
 // VEGETATIVO — todo resumido a la vista: clima, madres, esquejeras y tandas de VG
 // ══════════════════════════════════════════════════════════════════════════════
+// ── EQUIPOS: relés y artefactos controlables por sala ───────────────────────
+// Lee la tabla devices (solo lectura). Prender, apagar y la regla automática pasan
+// por la función device-control de Supabase: la clave de EZVIZ nunca está en la app.
+const DEV_FN = `${SUPA_URL}/functions/v1/device-control`;
+const devCall = async (body) => {
+  const r = await fetch(DEV_FN, { method: "POST", headers: { apikey: SUPA_KEY, Authorization: `Bearer ${SUPA_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) throw new Error(j.error || "El equipo no respondió. Probá de nuevo.");
+  return j;
+};
+const DEV_ACT = {
+  on: "Prendido", off: "Apagado", auto_on: "Automático activado", auto_off: "Automático desactivado",
+  externo_on: "Prendido desde la app EZVIZ o la tecla", externo_off: "Apagado desde la app EZVIZ o la tecla",
+};
+const DEV_SRC = { regla: "por la regla", agente: "por el asistente", manual: "a mano", externo: "", sistema: "" };
+function devRuleTxt(p) {
+  if (!p) return "";
+  return `Apaga con menos de ${p.hum_off_below} % de humedad. Prende con más de ${p.hum_on_above} % o más de ${p.temp_on_above} °C. Espera ${p.min_minutes} min entre cambios.`;
+}
+function EquiposCard({ roomId, user }) {
+  const [devs, setDevs] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [busy, setBusy] = useState(null);
+  const [err, setErr] = useState(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () => db.query("devices", `room_id=eq.${encodeURIComponent(roomId)}&select=*,device_rules(*)&order=sort_order`)
+      .then(async (d) => {
+        if (!alive) return; setDevs(d);
+        if (d.length) {
+          const ids = d.map(x => `"${x.id}"`).join(",");
+          const ev = await db.query("device_events", `device_id=in.(${ids})&order=at.desc&limit=6`).catch(() => []);
+          if (alive) setEvents(ev);
+        }
+      }).catch(() => {});
+    load(); const id = setInterval(load, 60000);
+    return () => { alive = false; clearInterval(id); };
+  }, [roomId, tick]);
+  // Al abrir, pide el estado en vivo al relé (una vez).
+  useEffect(() => { devCall({ action: "status" }).then(() => setTick(t => t + 1)).catch(() => {}); }, [roomId]);
+  if (!devs.length) return null;
+
+  const act = async (d, body, key) => {
+    setBusy(key); setErr(null);
+    try { await devCall({ ...body, device_id: d.id, reason: body.action === "set" ? `Botón en GrowManager (${user?.name || "app"})` : undefined }); }
+    catch (e) { setErr(e.message); }
+    finally { setBusy(null); setTick(t => t + 1); }
+  };
+  const hhmmIso = (s) => { try { return new Date(s).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }); } catch { return ""; } };
+
+  return <Card style={{ padding: "16px 16px 12px" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+      <span style={{ width: 42, height: 42, borderRadius: 13, display: "flex", alignItems: "center", justifyContent: "center", background: C.blueLight, color: C.blue, flexShrink: 0 }}><Icon n="wind" size={22} /></span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 16, fontWeight: 800, color: C.text }}>Equipos</div>
+        <div style={{ fontSize: 13, color: C.textSoft, fontWeight: 600 }}>Se controlan desde acá o los maneja el asistente</div>
+      </div>
+    </div>
+    {devs.map(d => {
+      const p = d.device_rules?.[0]?.params;
+      const hold = d.manual_hold_until && new Date(d.manual_hold_until).getTime() > Date.now();
+      const on = d.state === true, off = d.state === false;
+      const stTxt = !d.online ? "Sin conexión" : on ? `Prendido${d.power_w ? ` · ${Math.round(d.power_w)} W` : ""}` : off ? "Apagado" : "Sin dato";
+      const stCol = !d.online ? C.red : on ? C.green : C.textSoft;
+      return <div key={d.id} style={{ marginTop: 14, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 800, color: C.text }}>{d.label}</div>
+            <div style={{ fontSize: 13, fontWeight: 700, color: stCol }}>{stTxt}</div>
+          </div>
+          <Btn v={on ? "secondary" : "primary"} disabled={!!busy || on} style={{ padding: "10px 14px" }} onClick={() => act(d, { action: "set", on: true }, d.id + "on")}>{busy === d.id + "on" ? "..." : "Prender"}</Btn>
+          <Btn v={off ? "secondary" : "primary"} disabled={!!busy || off} style={{ padding: "10px 14px" }} onClick={() => act(d, { action: "set", on: false }, d.id + "off")}>{busy === d.id + "off" ? "..." : "Apagar"}</Btn>
+        </div>
+        {p && <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, padding: "10px 12px", borderRadius: 12, background: C.surfaceAlt, border: `1px solid ${C.border}` }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 800, color: C.text }}>Automático por humedad</div>
+            <div style={{ fontSize: 12.5, color: C.textSoft, fontWeight: 600 }}>{hold && d.auto_mode ? `En pausa hasta las ${hhmmIso(d.manual_hold_until)} por un cambio a mano.` : devRuleTxt(p)}</div>
+          </div>
+          <button role="switch" aria-checked={!!d.auto_mode} disabled={!!busy} onClick={() => act(d, { action: "auto", enabled: !d.auto_mode }, d.id + "auto")}
+            style={{ width: 50, height: 30, borderRadius: 99, border: "none", cursor: "pointer", background: d.auto_mode ? C.green : C.border, position: "relative", flexShrink: 0 }}>
+            <span style={{ position: "absolute", top: 3, left: d.auto_mode ? 23 : 3, width: 24, height: 24, borderRadius: "50%", background: "#fff", transition: "left .15s" }} />
+          </button>
+        </div>}
+      </div>;
+    })}
+    {err && <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700, color: C.red }}>{err}</div>}
+    {events.length > 0 && <div style={{ marginTop: 12 }}>
+      <div style={{ fontSize: 12.5, fontWeight: 800, color: C.textMid, marginBottom: 4 }}>Últimos cambios</div>
+      {events.map(e => <div key={e.id} style={{ fontSize: 12.5, color: e.ok ? C.textSoft : C.red, fontWeight: 600, padding: "3px 0" }}>
+        <b style={{ color: C.text, fontWeight: 800 }}>{hhmmIso(e.at)}</b> {DEV_ACT[e.action] || e.action} {DEV_SRC[e.source] || ""}{e.reason && e.source === "regla" ? `: ${e.reason}` : ""}{!e.ok ? " (no respondió)" : ""}
+      </div>)}
+    </div>}
+  </Card>;
+}
+
 function VegetativoPage({genetics,user,targets,onTargetsChanged,setPage}){
   const [madres,setMadres]=useState([]);
   const [cloners,setCloners]=useState([]);
@@ -3191,6 +3288,7 @@ function VegetativoPage({genetics,user,targets,onTargetsChanged,setPage}){
       <ClimateMetrics climate={climate} tR={tg.temp} hR={tg.hum} vR={tg.vpd}/>
       {showCharts&&<ChartsBlock climate={clSeries} clRange={clRange} setClRange={setClRange} tg={tg} onManual={()=>setShowClimate(true)}/>}
     </Card>
+    <EquiposCard roomId="Vegetativo" user={user}/>
 
     <Card style={{padding:"14px 16px"}}>
       {blockHead("tree","Madres",`${genes.length} genética${genes.length===1?"":"s"}`,totalMadres,"veg_madres")}
