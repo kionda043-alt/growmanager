@@ -4498,28 +4498,33 @@ function VegModal({type="madre",genetics,item,phenos=[],onClose,onSaved,onDelete
   </Sheet>;
 }
 
-// Cosechar la bandeja: nunca prende el 100%, así que primero se marca qué murió.
+// Cosechar la bandeja: se carga cuántos prendieron (se cuentan en las macetas) y las bajas
+// salen solas como cargados menos prendidos.
 // Los que sobreviven entran a VG como tanda del día (si ya hay una de hoy, se suman ahí);
 // la tanda se archiva en `cloner_batches` para comparar prendimiento por genética.
 function CosecharTandaModal({cloner,cells,slotPhenos,phenoMap,phenoMode,genMap,progress,user,onClose,onDone}){
-  const [muertos,setMuertos]=useState(()=>new Set());   // índices de slot marcados como perdidos
-  const [porGen,setPorGen]=useState({});                // sin modo feno: cuántos murieron de cada genética
+  const [vivos,setVivos]=useState(()=>new Set());       // modo feno: índices de slot que prendieron
+  const [porGen,setPorGen]=useState({});                // sin modo feno: cuántos prendieron de cada genética (vacío = sin cargar)
   const [notes,setNotes]=useState("");
   const [busy,setBusy]=useState(false);
   const [err,setErr]=useState(null);
 
   const ocupados=cells.map((g,i)=>({g,i})).filter(x=>x.g);
   const gCount={};ocupados.forEach(x=>{gCount[x.g]=(gCount[x.g]||0)+1;});
+  // Todo lo cargado que no prendió es baja.
+  const muertos=new Set(phenoMode?ocupados.filter(x=>!vivos.has(x.i)).map(x=>x.i):[]);
   const muertosPorGen={};
   if(phenoMode){ocupados.forEach(x=>{if(muertos.has(x.i))muertosPorGen[x.g]=(muertosPorGen[x.g]||0)+1;});}
-  else{Object.entries(porGen).forEach(([g,n])=>{if(n>0)muertosPorGen[g]=Math.min(n,gCount[g]||0);});}
+  else{Object.keys(gCount).forEach(g=>{const v=porGen[g];const n=gCount[g]-(v==null?0:Math.min(v,gCount[g]));if(n>0)muertosPorGen[g]=n;});}
+  const faltan=phenoMode?0:Object.keys(gCount).filter(g=>porGen[g]==null).length;
   const totalMuertos=Object.values(muertosPorGen).reduce((a,b)=>a+b,0);
   const totalVivos=ocupados.length-totalMuertos;
   const pct=ocupados.length>0?Math.round(totalVivos/ocupados.length*100):0;
 
-  const toggle=i=>setMuertos(prev=>{const n=new Set(prev);n.has(i)?n.delete(i):n.add(i);return n;});
+  const toggle=i=>setVivos(prev=>{const n=new Set(prev);n.has(i)?n.delete(i):n.add(i);return n;});
 
   const confirmar=async()=>{
+    if(faltan>0){setErr(`Falta cargar cuántos prendieron de ${faltan} genética${faltan===1?"":"s"}.`);return;}
     setBusy(true);setErr(null);
     try{
       // 1) Lo que prendió pasa a VG. Va primero: si falla, no se toca la bandeja y no se pierde nada.
@@ -4568,26 +4573,30 @@ function CosecharTandaModal({cloner,cells,slotPhenos,phenoMap,phenoMode,genMap,p
   return <Sheet title={`Cosechar ${cloner.label}`} sub="Lo que prendió pasa a VG en la tanda de hoy" onClose={onClose} z={270}>
     {err&&<div style={{background:C.redLight,color:C.red,borderRadius:10,padding:"9px 12px",fontSize:12.5,marginBottom:12}}>{err}</div>}
     <div style={{fontSize:13.5,color:C.textMid,marginBottom:14,lineHeight:1.55}}>
-      Marcá los esquejes que <strong>no</strong> prendieron. El resto pasa a VG en la tanda de hoy.
+      Cargá los esquejes que <strong>prendieron</strong>. Esos pasan a VG en la tanda de hoy y el resto queda anotado como baja.
     </div>
 
     {phenoMode
       ? <>
-          <div style={{fontSize:12,color:C.textSoft,marginBottom:8}}>Tocá los que se murieron:</div>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8,gap:8}}>
+            <span style={{fontSize:12,color:C.textSoft}}>Tocá los que prendieron:</span>
+            <button onClick={()=>setVivos(vivos.size===ocupados.length?new Set():new Set(ocupados.map(x=>x.i)))} style={{background:"none",border:"none",color:C.green,fontSize:12,fontWeight:800,cursor:"pointer",fontFamily:"inherit",padding:0}}>{vivos.size===ocupados.length?"Ninguno":"Todos"}</button>
+          </div>
           <div style={{overflowX:"auto",marginBottom:14}}>
             <ClonerGrid capacity={cells.length} cols={cloner.cols||CLONER_COLS}
-              colorAt={i=>cells[i]?(muertos.has(i)?C.borderStrong:(genMap[cells[i]]||C.green)):null}
+              colorAt={i=>cells[i]?(vivos.has(i)?(genMap[cells[i]]||C.green):C.borderStrong):null}
               onPaint={i=>cells[i]&&toggle(i)}
-              labelAt={i=>{if(!cells[i])return null;if(muertos.has(i))return "✕";const p=slotPhenos[i]?phenoMap[slotPhenos[i]]:null;return <CellTxt name={cells[i]} num={p?p.number:null} size={34}/>;}}/>
+              labelAt={i=>{if(!cells[i])return null;const p=slotPhenos[i]?phenoMap[slotPhenos[i]]:null;return <CellTxt name={cells[i]} num={p?p.number:null} size={34}/>;}}/>
           </div>
         </>
       : <div style={{display:"flex",flexDirection:"column",gap:10,marginBottom:14}}>
           {sortPairs(gCount).map(([g,n])=><div key={g} style={{display:"flex",alignItems:"center",gap:10}}>
             <span style={{width:12,height:12,borderRadius:"50%",background:genMap[g]||C.green,flexShrink:0}}/>
             <span style={{flex:1,fontSize:13.5,fontWeight:700,color:C.text}}>{g}<span style={{color:C.textSoft,fontWeight:600}}> · {n} cargados</span></span>
-            <div style={{width:104}}><NumField value={porGen[g]??0} onCommit={v=>setPorGen(p=>({...p,[g]:Math.max(0,Math.min(n,+v||0))}))} min={0} max={n} compact/></div>
+            <div style={{width:104}}><NumField value={porGen[g]??""} onCommit={v=>setPorGen(p=>({...p,[g]:v===""||v==null?undefined:Math.max(0,Math.min(n,+v||0))}))} min={0} max={n} compact/></div>
           </div>)}
-          <div style={{fontSize:11.5,color:C.textSoft,fontStyle:"italic"}}>Cantidad que se murió de cada genética.</div>
+          <div style={{fontSize:11.5,color:C.textSoft,fontStyle:"italic"}}>Cuántos prendieron de cada genética. Las bajas se calculan solas.</div>
+          {faltan>0&&<div style={{fontSize:12,color:C.amber,fontWeight:700}}>Falta cargar {faltan} genética{faltan===1?"":"s"}.</div>}
         </div>}
 
     <div style={{display:"flex",gap:10,marginBottom:14}}>
