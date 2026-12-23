@@ -1063,6 +1063,7 @@ const GI={
   stop:'<circle cx="12" cy="12" r="8.5"/><path d="M9 9l6 6M15 9l-6 6"/>',
   clock:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   alert:'<path d="M12 4.2 3 19.5h18L12 4.2Z"/><path d="M12 10v4.2M12 17v.2"/>',
+  bolt:'<path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z"/>',
   seed:'<path d="M12 20.5c-4 0-6.6-2.8-6.6-7S8.4 3.5 12 3.5s6.6 5.8 6.6 10-2.6 7-6.6 7Z"/><path d="M12 17V9.5"/>',
   star:'<path d="m12 4.2 2.5 5 5.5.8-4 3.9.95 5.5L12 16.8l-4.95 2.6L8 13.9 4 10l5.5-.8Z"/>',
   trash:'<path d="M4.5 7h15"/><path d="M9.5 7V4.5h5V7"/><path d="M6.6 7l1 13h8.8l1-13"/><path d="M10.4 11v5.5M13.6 11v5.5"/>',
@@ -1333,6 +1334,48 @@ function QuickTaskSheet({user,rooms,onClose,onCreated,task}){
 // Inicio: un tablero de botones. Arriba solo lo grave (clima muy fuera de rango);
 // todo lo demás se ve al entrar a cada sección.
 const HOME_BTNS=[["salas","salas","Salas"],["vegetativo","vege","Vege"],["veg_esquejeras","scissors","Esquejeras"],["calendario","calendar","Agenda"],["tareas","tareas","Tareas"],["__more__","mas","Más"]];
+// ── CORTES DE LUZ: la Central EZVIZ y los sensores dejan de responder juntos ──
+// Lee v_power_outages (lo arma la función connectivity-watch cada 10 min). Solo lectura.
+const CAUSA_TXT = { luz: "Corte de luz", internet: "Probable corte de internet", luz_o_internet: "Luz o internet", central: "Se cayó la Central" };
+const durTxt = m => { m = Math.max(0, Math.round(+m || 0)); const h = Math.floor(m / 60), r = m % 60; return h ? `${h} h${r ? ` ${r} min` : ""}` : `${r} min`; };
+function CortesCard() {
+  const [rows, setRows] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    const load = () => db.query("v_power_outages", `or=(started_at.gte.${since},abierto.eq.true)&order=started_at.desc&limit=10`)
+      .then(r => { if (alive) setRows(r); }).catch(() => { if (alive) setRows([]); });
+    load(); const id = setInterval(load, 60000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
+  if (rows === null) return null;
+  const hh = iso => { try { return new Date(iso).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }); } catch { return ""; } };
+  const open = rows.find(r => r.abierto);
+  const tone = open ? C.red : rows.length ? C.amber : C.green;
+  return <Card style={{ padding: "14px 16px", border: open ? `1.5px solid ${C.red}55` : undefined, background: open ? C.redLight : C.surface }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+      <span style={{ width: 42, height: 42, borderRadius: 13, display: "flex", alignItems: "center", justifyContent: "center", background: open ? C.surface : C.surfaceAlt, color: tone, flexShrink: 0 }}><Icon n="bolt" size={22} /></span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 16, fontWeight: 800, color: open ? C.red : C.text }}>{open ? `Sala sin conexión hace ${durTxt(open.minutos)}` : "Cortes de luz"}</div>
+        <div style={{ fontSize: 13, color: C.textSoft, fontWeight: 600 }}>{open ? `Desde las ${hh(open.started_at)}. Puede ser luz o internet.` : rows.length ? `${rows.length} en las últimas 24 h` : "Sin cortes en las últimas 24 h"}</div>
+      </div>
+    </div>
+    {rows.filter(r => !r.abierto).map(r => {
+      const aire = r.ac_off_probable ? "El aire no volvió a arrancar." : r.aire_cmd1_at ? (r.aire_cmd1_ok ? "Se mandó bajar 1° al aire de Sala 2." : "El aire de Sala 2 no respondió.") : "";
+      const s2 = r.temps?.S2?.sensor_congelado ? "El sensor de Sala 2 quedó trabado." : "";
+      return <div key={r.id} style={{ marginTop: 12, paddingTop: 10, borderTop: `1px solid ${C.border}` }}>
+        <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10 }}>
+          <div style={{ fontSize: 14.5, fontWeight: 800, color: C.text }}>{hh(r.started_at)} a {hh(r.ended_at)} · {durTxt(r.duration_min)}</div>
+          <div style={{ fontSize: 12.5, fontWeight: 800, color: r.probable_cause === "luz" ? C.red : C.amber, whiteSpace: "nowrap" }}>{CAUSA_TXT[r.probable_cause] || "Evaluando"}</div>
+        </div>
+        <div style={{ fontSize: 12.5, color: C.textSoft, fontWeight: 600, marginTop: 2 }}>
+          {r.temp_rise_during != null ? `La temperatura subió ${fmtNum(r.temp_rise_during)}° mientras estuvo cortado. ` : ""}{aire} {s2}
+        </div>
+      </div>;
+    })}
+  </Card>;
+}
+
 function Dashboard({setPage,user,roomConfig,rooms,wide,targets}){
   const [cycles,setCycles]=useState([]);
   const [climate,setClimate]=useState([]);
@@ -1384,6 +1427,7 @@ function Dashboard({setPage,user,roomConfig,rooms,wide,targets}){
         <span style={{color:C.textMid,display:"flex"}}><Icon n="chev" size={18}/></span>
       </button>)}
     </div>}
+    <CortesCard/>
     <div style={{display:"grid",gridTemplateColumns:`repeat(${wide?3:2},minmax(0,1fr))`,gap:12}}>
       {HOME_BTNS.map(([go,ic,l])=><button key={go} onClick={()=>setPage(go)} style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:12,height:140,borderRadius:24,border:`1px solid ${C.border}`,background:C.surface,boxShadow:C.shadow,cursor:"pointer",fontFamily:"inherit",padding:0}}>
         <span style={{width:62,height:62,borderRadius:20,background:C.greenLight,color:C.green,display:"flex",alignItems:"center",justifyContent:"center"}}><Icon n={ic} size={30}/></span>
@@ -3120,9 +3164,19 @@ const devCall = async (body) => {
   if (!r.ok || j.ok === false) throw new Error(j.error || "El equipo no respondió. Probá de nuevo.");
   return j;
 };
+// El aire de Sala 2 va por el control IR wifi (Smart Life / Tuya) con la función ac-control.
+const AC_FN = `${SUPA_URL}/functions/v1/ac-control`;
+const acCall = async (body) => {
+  const r = await fetch(AC_FN, { method: "POST", headers: { apikey: SUPA_KEY, Authorization: `Bearer ${SUPA_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) throw new Error(j.error || "El aire no respondió. Probá de nuevo.");
+  return j;
+};
+const isTuya = d => d.provider === "tuya";
 const DEV_ACT = {
   on: "Prendido", off: "Apagado", auto_on: "Automático activado", auto_off: "Automático desactivado",
   externo_on: "Prendido desde la app EZVIZ o la tecla", externo_off: "Apagado desde la app EZVIZ o la tecla",
+  temp_down: "Bajó 1 grado",
 };
 const DEV_SRC = { regla: "por la regla", agente: "por el asistente", manual: "a mano", externo: "", sistema: "" };
 function devRuleTxt(p) {
@@ -3150,8 +3204,17 @@ function EquiposCard({ roomId, user }) {
     return () => { alive = false; clearInterval(id); };
   }, [roomId, tick]);
   // Al abrir, pide el estado en vivo al relé (una vez).
+  const [acInfo, setAcInfo] = useState(null);
   useEffect(() => { devCall({ action: "status" }).then(() => setTick(t => t + 1)).catch(() => {}); }, [roomId]);
+  const hasAc = devs.some(isTuya);
+  useEffect(() => { if (hasAc) acCall({ action: "status" }).then(j => { setAcInfo(j); setTick(t => t + 1); }).catch(e => setAcInfo({ error: e.message })); }, [roomId, hasAc]);
   if (!devs.length) return null;
+  const acDown = async (d) => {
+    setBusy(d.id + "down"); setErr(null);
+    try { await acCall({ action: "temp_down", reason: `Botón en GrowManager (${user?.name || "app"})` }); }
+    catch (e) { setErr(e.message); }
+    finally { setBusy(null); setTick(t => t + 1); }
+  };
 
   const act = async (d, body, key) => {
     setBusy(key); setErr(null);
@@ -3170,6 +3233,32 @@ function EquiposCard({ roomId, user }) {
       </div>
     </div>
     {devs.map(d => {
+      if (isTuya(d)) {
+        const noCfg = acInfo && acInfo.configured === false;
+        // El estado sale de ac-control (Tuya); device-control no conoce este equipo.
+        const acOn = acInfo?.online;
+        const stTxt = !acInfo ? "Consultando..." : noCfg ? "Falta conectar Smart Life" : acInfo.error ? "Sin respuesta" : acOn === false ? "Control sin conexión" : acInfo.ac ? (String(acInfo.ac.power) === "1" ? "Prendido" : "Apagado") : "Listo";
+        const stCol = !acInfo ? C.textSoft : noCfg || acInfo.error || acOn === false ? C.amber : C.green;
+        return <div key={d.id} style={{ marginTop: 14, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 15.5, fontWeight: 800, color: C.text }}>{d.label}</div>
+              <div style={{ fontSize: 13, fontWeight: 700, color: stCol }}>{stTxt}{acInfo?.ac?.temp ? ` · ${acInfo.ac.temp}°` : ""}</div>
+            </div>
+            <Btn v="primary" disabled={!!busy || noCfg} style={{ padding: "10px 14px" }} onClick={() => acDown(d)}>{busy === d.id + "down" ? "..." : "Bajar 1°"}</Btn>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, padding: "10px 12px", borderRadius: 12, background: C.surfaceAlt, border: `1px solid ${C.border}` }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 800, color: C.text }}>Prender solo al volver la luz</div>
+              <div style={{ fontSize: 12.5, color: C.textSoft, fontWeight: 600 }}>Después de un corte baja 1 grado para que arranque. Si a los 15 min Sala 2 sigue subiendo, lo manda otra vez.</div>
+            </div>
+            <button role="switch" aria-checked={!!d.auto_mode} disabled={!!busy} onClick={() => act(d, { action: "auto", enabled: !d.auto_mode }, d.id + "auto")}
+              style={{ width: 50, height: 30, borderRadius: 99, border: "none", cursor: "pointer", background: d.auto_mode ? C.green : C.border, position: "relative", flexShrink: 0 }}>
+              <span style={{ position: "absolute", top: 3, left: d.auto_mode ? 23 : 3, width: 24, height: 24, borderRadius: "50%", background: "#fff", transition: "left .15s" }} />
+            </button>
+          </div>
+        </div>;
+      }
       const p = d.device_rules?.[0]?.params;
       const hold = d.manual_hold_until && new Date(d.manual_hold_until).getTime() > Date.now();
       const on = d.state === true, off = d.state === false;
